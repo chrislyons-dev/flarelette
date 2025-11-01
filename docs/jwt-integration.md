@@ -11,6 +11,7 @@
 Flarelette v0.2.0 integrates with the `flarelette-jwt` package to provide JWT authentication for Cloudflare Workers. This document describes the integration architecture, configuration, and usage patterns.
 
 **Separation of Concerns:**
+
 - **flarelette-jwt**: JWT creation, verification, JWKS resolution (crypto operations)
 - **flarelette**: Middleware, routing, request handling (web framework)
 
@@ -59,6 +60,7 @@ Flarelette v0.2.0 integrates with the `flarelette-jwt` package to provide JWT au
 ### 1. Dependency
 
 **pyproject.toml:**
+
 ```toml
 [project]
 dependencies = [
@@ -68,6 +70,7 @@ dependencies = [
 ```
 
 **Install:**
+
 ```bash
 pip install flarelette
 # Automatically installs flarelette-jwt as dependency
@@ -77,26 +80,28 @@ pip install flarelette
 
 Flarelette reads the same environment variables as `flarelette-jwt`, with no additional configuration needed.
 
-**Service Configuration (Token Consumer):**
+**Service Configuration (Token Consumer - uses flarelette_jwt.env.profile()):**
+
 ```bash
-# EdDSA with JWKS (preferred)
+# EdDSA with JWKS (preferred) - AlgType="EdDSA"
 JWT_JWKS_SERVICE_NAME=GATEWAY_BINDING
 JWT_ISS=https://gateway.internal
 JWT_AUD=bond-math.api
 JWT_LEEWAY_SECONDS=90
 
-# OR EdDSA with inline public key
+# OR EdDSA with inline public key - AlgType="EdDSA"
 JWT_PUBLIC_JWK_NAME=GATEWAY_PUBLIC_KEY
 JWT_ISS=https://gateway.internal
 JWT_AUD=bond-math.api
 
-# OR HS512 (fallback)
+# OR HS512 (fallback) - AlgType="HS512"
 JWT_SECRET_NAME=INTERNAL_JWT_SECRET
 JWT_ISS=https://gateway.internal
 JWT_AUD=bond-math.api
 ```
 
 **Cloudflare Workers Configuration (wrangler.toml):**
+
 ```toml
 # Service binding for JWKS resolution
 [[services]]
@@ -114,6 +119,7 @@ JWT_LEEWAY_SECONDS = "90"
 ### 3. JWTKit Initialization
 
 **Auto-Configuration (Recommended):**
+
 ```python
 from flarelette import create_worker_app
 
@@ -124,6 +130,7 @@ app, logger, on_fetch = create_worker_app("bond-valuation", "2025.11")
 ```
 
 **Manual Configuration:**
+
 ```python
 from flarelette import App
 from flarelette.auth import JWTMiddleware
@@ -138,6 +145,7 @@ app.use(JWTMiddleware(jwt_kit, audience="bond-math.api"))
 ```
 
 **Custom Configuration:**
+
 ```python
 from flarelette_jwt import JWTKit, JWTConfig
 
@@ -184,72 +192,90 @@ actor = get_actor(request)
 
 ### Internal JWT (Gateway-Minted)
 
-Flarelette services expect internal JWTs with this structure:
+Flarelette services expect internal JWTs conforming to `JwtPayload` from `flarelette_jwt.env`:
 
 ```json
 {
   "iss": "https://gateway.internal",
   "aud": "bond-math.api",
   "sub": "user:12345",
-  "scp": ["read:public", "valuation:write"],
+  "scope": "read:public valuation:write",
+  "scopes": ["read:public", "valuation:write"],
   "roles": ["analyst"],
   "cid": "req-9b2...",
   "iat": 1730440000,
   "exp": 1730440900,
   "act": {
-    "iss": "https://tenant.auth0.com/",
     "sub": "auth0|123",
-    "perms": ["read:public", "valuation:write"],
-    "role": "analyst",
-    "org": "org123",
-    "uid": "user456"
+    "act": {
+      "iss": "https://tenant.auth0.com/",
+      "sub": "auth0|123",
+      "perms": ["read:public", "valuation:write"],
+      "role": "analyst",
+      "org": "org123",
+      "uid": "user456"
+    }
   }
 }
 ```
 
-**Standard Claims (RFC 7519):**
+**Standard Claims (RFC 7519, per JwtPayload):**
+
 - `iss` (Issuer): Gateway URL (`https://gateway.internal`)
-- `aud` (Audience): Service or mesh identifier (`bond-math.api`)
+- `aud` (Audience): Service or mesh identifier (`bond-math.api`) - `str | list[str]`
 - `sub` (Subject): User identifier (`user:12345` or `anon:<nonce>`)
 - `exp` (Expiration): Unix timestamp
 - `iat` (Issued At): Unix timestamp
+- `nbf` (Not Before): Unix timestamp (optional)
+- `jti` (JWT ID): Unique identifier (optional)
 
-**Custom Claims:**
-- `scp` (Scopes): Normalized permissions array
-- `roles`: User role (optional)
-- `cid` (Correlation ID): Request tracing ID
-- `act` (Actor): RFC 8693 actor claim (user context)
+**OIDC & Custom Claims (per JwtPayload):**
+
+- `scope` (Scope): Space-separated scope string (OAuth2)
+- `scopes` (Scopes): Scopes as array
+- `roles` (Roles): User roles array
+- `permissions` (Permissions): Permission strings (optional)
+- `cid` / `client_id`: Client/correlation ID
+- `act` (Actor): RFC 8693 ActorClaim (user context)
 
 ### Actor Claim (RFC 8693)
 
-The `act` claim preserves user identity through the service chain:
+The `act` claim preserves user identity through the service chain, following `ActorClaim` from `flarelette_jwt.env`:
 
 ```json
 {
   "act": {
-    "iss": "https://tenant.auth0.com/",    // Original issuer
-    "sub": "auth0|123",                     // External user ID
-    "perms": ["read:reports", "write:data"], // User permissions
-    "role": "analyst",                       // User role
-    "org": "org123",                         // Organization
-    "uid": "user456"                         // Internal user ID
+    "sub": "auth0|123",                      // Service/user identifier
+    "act": {                                 // Nested ActorClaim (recursive)
+      "iss": "https://tenant.auth0.com/",   // Original issuer
+      "sub": "auth0|123",                    // External user ID
+      "perms": ["read:reports", "write:data"], // User permissions (custom)
+      "role": "analyst",                     // User role (custom)
+      "org": "org123",                       // Organization (custom)
+      "uid": "user456"                       // Internal user ID (custom)
+    }
   }
 }
 ```
 
-**Mapping to ActorClaim:**
+**ActorClaim Type (from flarelette_jwt.env):**
+
 ```python
-from flarelette.auth import ActorClaim
+from flarelette_jwt.env import ActorClaim, JwtValue
+
+# Base ActorClaim (TypedDict, total=False):
+class ActorClaim(TypedDict, total=False):
+    sub: str                          # Service/user identifier acting on behalf
+    act: dict[str, JwtValue]          # Nested ActorClaim (recursive delegation chain)
+
+# Extended by flarelette with custom fields:
+# - iss: str                          # Original issuer (Auth0, etc.)
+# - perms: list[str]                  # User permissions/scopes
+# - role: str | None                  # User role
+# - org: str | None                   # Organization ID
+# - uid: str | None                   # Internal user ID
 
 # Automatically extracted by get_actor(request)
-@dataclass
-class ActorClaim:
-    iss: str              # act.iss
-    sub: str              # act.sub
-    perms: list[str]      # act.perms
-    role: str | None      # act.role
-    org: str | None       # act.org
-    uid: str | None       # act.uid
 ```
 
 ---
@@ -261,12 +287,14 @@ class ActorClaim:
 **Best for:** Production, multi-service mesh, key rotation
 
 **Benefits:**
+
 - Asymmetric verification (no shared secrets)
 - Service bindings avoid public HTTP endpoints
 - JWKS enables key rotation without service restarts
 - Better security properties (Ed25519)
 
 **Configuration:**
+
 ```bash
 JWT_JWKS_SERVICE_NAME=GATEWAY_BINDING
 JWT_ISS=https://gateway.internal
@@ -275,6 +303,7 @@ JWT_LEEWAY_SECONDS=90
 ```
 
 **wrangler.toml:**
+
 ```toml
 [[services]]
 binding = "GATEWAY_BINDING"
@@ -288,6 +317,7 @@ JWT_AUD = "bond-math.api"
 ```
 
 **Gateway Exposes:**
+
 ```
 GET https://gateway.internal/.well-known/jwks.json
 
@@ -304,6 +334,7 @@ GET https://gateway.internal/.well-known/jwks.json
 ```
 
 **Caching:**
+
 - 5-minute cooldown between JWKS fetches
 - Automatic refresh on key-not-found
 
@@ -340,6 +371,7 @@ shred -u private.pem public.pem
 ```
 
 **Automated Rotation (Every 90 Days):**
+
 ```python
 # Scheduled rotation service (runs on Cloudflare Durable Objects or external service)
 async def rotate_gateway_keypair():
@@ -368,15 +400,18 @@ async def rotate_gateway_keypair():
 **Best for:** Simple deployments, single gateway, no rotation
 
 **Benefits:**
+
 - Asymmetric verification
 - No JWKS fetching overhead
 - Simpler configuration
 
 **Limitations:**
+
 - Key rotation requires service redeployment
 - No automatic key discovery
 
 **Configuration:**
+
 ```bash
 JWT_PUBLIC_JWK_NAME=GATEWAY_PUBLIC_KEY
 JWT_ISS=https://gateway.internal
@@ -384,6 +419,7 @@ JWT_AUD=bond-math.api
 ```
 
 **wrangler.toml:**
+
 ```toml
 [vars]
 JWT_PUBLIC_JWK_NAME = "GATEWAY_PUBLIC_KEY"
@@ -392,6 +428,7 @@ JWT_AUD = "bond-math.api"
 ```
 
 **Secret (wrangler secret put):**
+
 ```bash
 # Gateway's Ed25519 public key (JWK format)
 echo '{"kty":"OKP","crv":"Ed25519","x":"..."}' | wrangler secret put GATEWAY_PUBLIC_KEY
@@ -400,6 +437,7 @@ echo '{"kty":"OKP","crv":"Ed25519","x":"..."}' | wrangler secret put GATEWAY_PUB
 **Secret Management:**
 
 **Gateway (Private Key):**
+
 ```bash
 # Generate during deployment, never commit
 PRIVATE_KEY=$(openssl genpkey -algorithm ed25519 -outform PEM)
@@ -407,6 +445,7 @@ wrangler secret put GATEWAY_PRIVATE_KEY --env production <<< "$PRIVATE_KEY"
 ```
 
 **Service (Public Key):**
+
 ```bash
 # Extract public key from gateway's private key
 PUBLIC_KEY=$(echo "$PRIVATE_KEY" | openssl pkey -pubout -outform PEM)
@@ -414,6 +453,7 @@ wrangler secret put GATEWAY_PUBLIC_KEY --env production <<< "$PUBLIC_KEY"
 ```
 
 **Rotation:**
+
 - Generate new keypair every 90 days
 - Update both gateway (private) and services (public)
 - Coordinate deployment (brief downtime acceptable)
@@ -424,16 +464,19 @@ wrangler secret put GATEWAY_PUBLIC_KEY --env production <<< "$PUBLIC_KEY"
 **Best for:** Development, testing, single-service prototypes
 
 **Benefits:**
+
 - Simple setup (one shared secret)
 - Fast verification (<1ms)
 - No JWKS fetching
 
 **Limitations:**
+
 - Symmetric key (both sides can mint tokens)
 - Secret distribution challenge
 - Rotation requires coordination
 
 **Configuration:**
+
 ```bash
 JWT_SECRET_NAME=INTERNAL_JWT_SECRET
 JWT_ISS=https://gateway.internal
@@ -441,6 +484,7 @@ JWT_AUD=bond-math.api
 ```
 
 **wrangler.toml:**
+
 ```toml
 [vars]
 JWT_SECRET_NAME = "INTERNAL_JWT_SECRET"
@@ -449,6 +493,7 @@ JWT_AUD = "bond-math.api"
 ```
 
 **Secret (wrangler secret put):**
+
 ```bash
 # 32+ byte base64url-encoded secret
 wrangler secret put INTERNAL_JWT_SECRET
@@ -457,6 +502,7 @@ wrangler secret put INTERNAL_JWT_SECRET
 **Secret Management:**
 
 **Generate Cryptographically Secure Secret:**
+
 ```bash
 # Generate 48-byte (384-bit) secret during deployment
 SECRET=$(openssl rand -base64 48)
@@ -469,6 +515,7 @@ echo "$SECRET" | base64 -d | wc -c  # Should output >= 32
 ```
 
 **Automated Rotation (Zero-Downtime):**
+
 ```bash
 #!/bin/bash
 # Rotate HS512 secret every 90 days
@@ -496,11 +543,13 @@ wrangler secret delete INTERNAL_JWT_SECRET_NEW --env production
 ```
 
 **Security Warning:**
+
 - ⚠️ **Symmetric keys allow both sides to mint tokens** - Gateway AND services can create valid JWTs
 - ⚠️ **Secret distribution is a security risk** - Same secret must be shared with all services
 - ⚠️ **Prefer EdDSA (Strategy 1 or 2) for production** - Asymmetric keys prevent services from minting tokens
 
 **When to Use HS512:**
+
 - ✅ Development/testing environments
 - ✅ Single-service prototypes
 - ✅ High-throughput services where EdDSA verification is a bottleneck (<1ms vs ~5ms)
@@ -649,6 +698,7 @@ on_fetch = create_worker_handler(app)
 All JWT verification failures return the same response to prevent information leakage:
 
 **Response (401 Unauthorized):**
+
 ```json
 {
   "error": "unauthorized",
@@ -657,6 +707,7 @@ All JWT verification failures return the same response to prevent information le
 ```
 
 **Scenarios:**
+
 - Missing `Authorization` header
 - Malformed token (not three base64url parts)
 - Invalid signature
@@ -666,6 +717,7 @@ All JWT verification failures return the same response to prevent information le
 - Missing required claims
 
 **Security Notes:**
+
 - No distinction between "invalid" and "expired"
 - No token structure leaked in error messages
 - Generic message prevents timing attacks
@@ -673,6 +725,7 @@ All JWT verification failures return the same response to prevent information le
 ### Authorization Failures
 
 **Scope Requirement Failure (403 Forbidden):**
+
 ```json
 {
   "error": "forbidden",
@@ -681,6 +734,7 @@ All JWT verification failures return the same response to prevent information le
 ```
 
 **Role Requirement Failure (403 Forbidden):**
+
 ```json
 {
   "error": "forbidden",
@@ -844,6 +898,7 @@ async def test_jwks_resolution(app, mock_gateway_binding):
 ### Token Handling Best Practices
 
 1. **Never log tokens**
+
    ```python
    # Bad
    logger.info(f"Received token: {token}")
@@ -853,16 +908,19 @@ async def test_jwks_resolution(app, mock_gateway_binding):
    ```
 
 2. **Use EdDSA when possible**
+
    - Better security properties than HMAC
    - Prevents token minting by services
    - Smaller signature size
 
 3. **Keep TTL short**
+
    - 5-15 minutes maximum
    - Limits blast radius of compromised tokens
    - Forces frequent gateway interaction
 
 4. **Validate audience**
+
    - Prevents token reuse across services
    - Gateway should mint service-specific tokens
 
@@ -876,12 +934,14 @@ async def test_jwks_resolution(app, mock_gateway_binding):
 **Dual-Key JWKS Pattern (Zero-Downtime Rotation):**
 
 1. **Generate new keypair**
+
    ```bash
    # Gateway generates new Ed25519 keypair
    new_kid="gateway-2025-12"
    ```
 
 2. **Add to JWKS (both keys present)**
+
    ```json
    {
      "keys": [
@@ -892,11 +952,13 @@ async def test_jwks_resolution(app, mock_gateway_binding):
    ```
 
 3. **Gateway starts signing with new key**
+
    ```python
    JWT_KID=gateway-2025-12  # Gateway uses new kid
    ```
 
 4. **Wait for max TTL (15 minutes)**
+
    - All old tokens expire naturally
    - Services fetch updated JWKS (cache expires)
 
@@ -910,27 +972,32 @@ async def test_jwks_resolution(app, mock_gateway_binding):
    ```
 
 **Rotation Frequency:**
+
 - Regular rotation: Every 90 days
 - Emergency rotation: Immediately if compromise suspected
 
 ### Threat Model
 
 **Assumptions:**
+
 - Gateway is trusted (mints internal tokens)
 - Service bindings are secure (Cloudflare internal routing)
 - Secrets are managed securely (Cloudflare Secrets)
 
 **In Scope:**
+
 - Token verification (signature, expiration, audience)
 - Scope-based authorization
 - Actor claim validation
 
 **Out of Scope:**
+
 - External token validation (gateway responsibility)
 - Rate limiting (application layer)
 - DDoS protection (Cloudflare infrastructure)
 
 **Mitigations:**
+
 - Short TTL limits token lifetime
 - Audience validation prevents cross-service reuse
 - JWKS caching limits thundering herd
@@ -945,12 +1012,14 @@ async def test_jwks_resolution(app, mock_gateway_binding):
 **Issue: "Invalid or expired token" errors**
 
 **Possible Causes:**
+
 1. Clock skew between gateway and service
 2. Token expired (check TTL)
 3. Wrong audience configuration
 4. JWKS cache stale (key rotation)
 
 **Solutions:**
+
 1. Increase `JWT_LEEWAY_SECONDS` (default: 90)
 2. Check gateway TTL configuration
 3. Verify `JWT_AUD` matches gateway-minted audience
@@ -959,11 +1028,13 @@ async def test_jwks_resolution(app, mock_gateway_binding):
 **Issue: "JWT configuration incomplete" error**
 
 **Possible Causes:**
+
 1. Missing environment variables
 2. Secret binding not configured in wrangler.toml
 3. Wrong secret name
 
 **Solutions:**
+
 1. Check all required env vars are set:
    - `JWT_ISS`
    - `JWT_AUD`
@@ -974,11 +1045,13 @@ async def test_jwks_resolution(app, mock_gateway_binding):
 **Issue: JWKS fetch failures**
 
 **Possible Causes:**
+
 1. Service binding not configured
 2. Gateway not exposing `/.well-known/jwks.json`
 3. Network issues
 
 **Solutions:**
+
 1. Verify service binding in wrangler.toml
 2. Test JWKS endpoint manually
 3. Check Cloudflare Workers logs
@@ -986,11 +1059,13 @@ async def test_jwks_resolution(app, mock_gateway_binding):
 **Issue: "Insufficient permissions" despite correct scopes**
 
 **Possible Causes:**
+
 1. Token has wrong scope structure
 2. Gateway not minting correct scopes
 3. Case-sensitive scope mismatch
 
 **Solutions:**
+
 1. Log `actor.perms` to verify scopes
 2. Check gateway scope mapping logic
 3. Ensure exact string matches (case-sensitive)
@@ -998,6 +1073,7 @@ async def test_jwks_resolution(app, mock_gateway_binding):
 ### Debugging
 
 **Enable Debug Logging:**
+
 ```python
 import logging
 logging.basicConfig(level=logging.DEBUG)
@@ -1006,6 +1082,7 @@ logging.basicConfig(level=logging.DEBUG)
 ```
 
 **Inspect Token Claims:**
+
 ```python
 from flarelette.auth import get_actor
 
@@ -1026,6 +1103,7 @@ async def debug(request: Request) -> JsonResponse:
 ```
 
 **Test Token Verification Manually:**
+
 ```python
 from flarelette_jwt import JWTKit
 
@@ -1050,17 +1128,20 @@ else:
 ## References
 
 ### Standards
+
 - [RFC 7519 - JSON Web Token (JWT)](https://tools.ietf.org/html/rfc7519)
 - [RFC 8693 - OAuth 2.0 Token Exchange](https://tools.ietf.org/html/rfc8693)
 - [RFC 7517 - JSON Web Key (JWK)](https://tools.ietf.org/html/rfc7517)
 
 ### External Documentation
+
 - [flarelette-jwt GitHub](https://github.com/chrislyons-dev/flarelette-jwt-kit)
 - [flarelette-jwt PyPI](https://pypi.org/project/flarelette-jwt/)
 - [Cloudflare Workers Python](https://developers.cloudflare.com/workers/languages/python/)
 - [Cloudflare Service Bindings](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/)
 
 ### Related Documentation
+
 - [Architecture Documentation](./architecture.md)
 - [API Design Documentation](./api-design.md)
 - [Implementation Plan](./implementation-plan.md)

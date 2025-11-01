@@ -11,6 +11,7 @@
 This document outlines the implementation plan for migrating flarelette from v0.1.2 (embedded JWT) to v0.2.0 (flarelette-jwt integration).
 
 **Key Objectives:**
+
 1. Extract flarelette from bond-math monorepo to standalone repository
 2. Replace embedded JWT implementation with `flarelette-jwt` integration
 3. Maintain API compatibility where possible (clean break for breaking changes)
@@ -83,6 +84,7 @@ C:\Users\chris\git\flarelette\
 **Destination:** `C:\Users\chris\git\flarelette\src\flarelette\`
 
 **Files to Copy (Preserve As-Is):**
+
 - ✅ `__init__.py` (will update exports later)
 - ✅ `app.py` (no changes needed)
 - ✅ `router.py` (no changes needed)
@@ -95,6 +97,7 @@ C:\Users\chris\git\flarelette\
 - ✅ `py.typed` (no changes needed)
 
 **Files to Copy (Will Modify):**
+
 - 🔄 `auth.py` (Phase 2 - complete rewrite)
 - 🔄 `service.py` (Phase 2 - update JWT configuration)
 
@@ -105,15 +108,18 @@ C:\Users\chris\git\flarelette\
 **Destination:** `C:\Users\chris\git\flarelette\tests\`
 
 **Files to Copy (Preserve As-Is):**
+
 - ✅ `test_app.py`
 - ✅ `test_router.py`
 - ✅ `test_response.py`
 - ✅ `test_validation.py`
 
 **Files to Copy (Will Rewrite):**
+
 - 🔄 `test_auth.py` (Phase 3 - rewrite for new JWT integration)
 
 **Files to Create:**
+
 - 🆕 `test_request.py` (Phase 3 - test request wrapper)
 - 🆕 `test_service.py` (Phase 3 - test service factory)
 - 🆕 `fixtures.py` (Phase 3 - shared test fixtures)
@@ -281,6 +287,7 @@ notes/
 **File:** `README.md`
 
 Create comprehensive README with:
+
 - Project overview and tagline
 - Quick start example
 - Installation instructions
@@ -290,7 +297,7 @@ Create comprehensive README with:
 - Examples
 - Contributing guidelines
 
-*(Detailed content based on style-guide.md and tone-of-voice.md)*
+_(Detailed content based on style-guide.md and tone-of-voice.md)_
 
 #### 1.6 Create License
 
@@ -335,52 +342,52 @@ SOFTWARE.
 **Target Size:** ~150 lines (JWT kit integration)
 
 **Components to Preserve:**
-- `ActorClaim` dataclass (lines 23-33)
-- `InternalJWT` dataclass (lines 35-45)
+
 - Public API: `get_actor()`, `require_scopes()`
+- `InternalJWT` dataclass (extends JwtPayload from flarelette_jwt.env)
 
 **Components to Remove:**
+
 - Manual base64url encoding/decoding
 - HMAC-SHA256 implementation
 - Dual-secret rotation logic (handled by jwt-kit)
 - Token parsing logic
+- Custom ActorClaim dataclass (use TypedDict from flarelette_jwt.env)
 
 **Components to Add:**
+
 - `require_roles()` decorator (new)
 - Integration with `JWTKit` from `flarelette-jwt`
+- Import ActorClaim from `flarelette_jwt.env`
 
 **Implementation:**
 
 ```python
 """JWT authentication middleware and authorization decorators."""
 
-from dataclasses import dataclass
 from functools import wraps
 from typing import Any, Callable
+from dataclasses import dataclass
 
 from flarelette_jwt import JWTKit
+from flarelette_jwt.env import ActorClaim, JwtPayload
 
 from .errors import UnauthorizedError, ForbiddenError
 from .middleware import Middleware, NextHandler
 from .request import Request
 from .response import Response, JsonResponse
 
-
-@dataclass
-class ActorClaim:
-    """
-    Actor claim from internal JWT (RFC 8693).
-
-    Represents the user identity that the gateway is acting on behalf of.
-    Extracted from the `act` claim in the internal JWT.
-    """
-
-    iss: str              # Original issuer (e.g., Auth0)
-    sub: str              # User ID from external token
-    perms: list[str]      # User permissions/scopes
-    role: str | None      # User role (optional)
-    org: str | None       # Organization ID (optional)
-    uid: str | None       # Internal user ID (optional)
+# ActorClaim is TypedDict from flarelette_jwt.env:
+# class ActorClaim(TypedDict, total=False):
+#     sub: str                          # Service/user identifier
+#     act: dict[str, JwtValue]          # Nested ActorClaim (recursive)
+#
+# Extended by flarelette with custom fields:
+# - iss: str                            # Original issuer
+# - perms: list[str]                    # User permissions/scopes
+# - role: str | None                    # User role
+# - org: str | None                     # Organization ID
+# - uid: str | None                     # Internal user ID
 
 
 @dataclass
@@ -388,6 +395,7 @@ class InternalJWT:
     """
     Internal JWT structure (gateway-minted).
 
+    Extends JwtPayload from flarelette_jwt.env.
     Services receive these tokens from the gateway after token exchange.
     """
 
@@ -396,7 +404,7 @@ class InternalJWT:
     aud: str              # Audience (service or mesh)
     exp: int              # Expiration timestamp
     rid: str              # Request ID (correlation)
-    act: ActorClaim       # Actor (user context)
+    act: ActorClaim       # Actor (user context) - from flarelette_jwt.env
 
 
 class JWTMiddleware:
@@ -469,7 +477,7 @@ def get_actor(request: Request) -> ActorClaim:
         request: Request with verified JWT (must have passed through JWTMiddleware)
 
     Returns:
-        ActorClaim with user context
+        ActorClaim (TypedDict) with user context from flarelette_jwt.env
 
     Raises:
         RuntimeError: If JWT not present (middleware not configured)
@@ -482,14 +490,20 @@ def get_actor(request: Request) -> ActorClaim:
     if not isinstance(act, dict):
         raise RuntimeError(f"Invalid actor claim format: {type(act)}")
 
-    return ActorClaim(
-        iss=act.get("iss", ""),
-        sub=act.get("sub", ""),
-        perms=act.get("perms", []),
-        role=act.get("role"),
-        org=act.get("org"),
-        uid=act.get("uid"),
-    )
+    # Extract nested act claim (RFC 8693 recursive structure)
+    nested_act = act.get("act", {})
+
+    # Return ActorClaim TypedDict with extended fields
+    return {
+        "sub": act.get("sub", nested_act.get("sub", "")),
+        "act": nested_act,  # Preserve nested structure
+        # Extended fields (custom to flarelette):
+        "iss": nested_act.get("iss", ""),
+        "perms": nested_act.get("perms", []),
+        "role": nested_act.get("role"),
+        "org": nested_act.get("org"),
+        "uid": nested_act.get("uid"),
+    }
 
 
 def require_scopes(*scopes: str) -> Callable:
@@ -568,6 +582,7 @@ def require_roles(*roles: str) -> Callable:
 **Size:** ~150 lines (56% reduction from 342 lines)
 
 **Key Changes:**
+
 - Remove embedded crypto (342 → 150 lines)
 - Delegate to `JWTKit.verify()`
 - Preserve `ActorClaim` and `InternalJWT` structures
@@ -579,11 +594,13 @@ def require_roles(*roles: str) -> Callable:
 **Location:** `src/flarelette/service.py`
 
 **Changes:**
+
 - Replace manual JWT secret reading with `JWTKit.from_env()`
 - Remove dual-secret logic (handled by jwt-kit)
 - Update middleware initialization
 
 **Before:**
+
 ```python
 # Old (lines ~120-140)
 jwt_secret = os.environ.get("INTERNAL_JWT_SECRET_CURRENT") or \
@@ -595,6 +612,7 @@ if jwt_secret:
 ```
 
 **After:**
+
 ```python
 # New
 from flarelette_jwt import JWTKit
@@ -615,10 +633,12 @@ except RuntimeError:
 **Location:** `src/flarelette/__init__.py`
 
 **Changes:**
+
 - Add `require_roles` to exports
 - Update version to `0.2.0`
 
 **Before:**
+
 ```python
 __all__ = [
     # ... existing exports
@@ -627,6 +647,7 @@ __all__ = [
 ```
 
 **After:**
+
 ```python
 __all__ = [
     # ... existing exports
@@ -719,6 +740,7 @@ class MockRequest:
 **Scope:** Test JWT middleware, authorization decorators, actor extraction
 
 **Test Cases:**
+
 1. Valid token verification
 2. Missing Authorization header
 3. Malformed Authorization header
@@ -808,6 +830,7 @@ async def test_require_scopes(jwt_kit, create_test_token):
 **Scope:** Test service factory functions
 
 **Test Cases:**
+
 1. `create_app` with defaults
 2. `create_app` with disabled features
 3. `create_worker_app` returns correct tuple
@@ -822,6 +845,7 @@ async def test_require_scopes(jwt_kit, create_test_token):
 **Scope:** Test request wrapper
 
 **Test Cases:**
+
 1. JSON parsing
 2. Header access (case-insensitive)
 3. Query parameter parsing
@@ -832,6 +856,7 @@ async def test_require_scopes(jwt_kit, create_test_token):
 **Files:** `test_app.py`, `test_router.py`, `test_response.py`, `test_validation.py`
 
 **Changes:**
+
 - Update imports if needed
 - Ensure compatibility with new JWT middleware
 - Add any missing test cases
@@ -847,6 +872,7 @@ async def test_require_scopes(jwt_kit, create_test_token):
 **File:** `README.md`
 
 **Sections:**
+
 1. Header with logo
 2. Tagline: "Secure API toolkit for the edge"
 3. Quick start (5-line example)
@@ -860,6 +886,7 @@ async def test_require_scopes(jwt_kit, create_test_token):
 11. License
 
 **Style:**
+
 - Use notes/tone-of-voice.md guidelines
 - Clear, concise, security-conscious
 - Code examples for common patterns
@@ -870,6 +897,7 @@ async def test_require_scopes(jwt_kit, create_test_token):
 **File:** `docs/migration-guide.md`
 
 **Sections:**
+
 1. Overview of changes (v0.1.2 → v0.2.0)
 2. Breaking changes
 3. Environment variable mapping
@@ -883,6 +911,7 @@ async def test_require_scopes(jwt_kit, create_test_token):
 **Directory:** `examples/`
 
 **Example 1: Minimal Service**
+
 ```
 examples/minimal/
 ├── src/
@@ -892,6 +921,7 @@ examples/minimal/
 ```
 
 **Example 2: Authenticated Service**
+
 ```
 examples/authenticated/
 ├── src/
@@ -901,6 +931,7 @@ examples/authenticated/
 ```
 
 **Example 3: Custom Middleware**
+
 ```
 examples/custom-middleware/
 ├── src/
@@ -915,6 +946,7 @@ examples/custom-middleware/
 **File:** `CONTRIBUTING.md`
 
 **Sections:**
+
 1. How to contribute
 2. Development setup
 3. Running tests
@@ -1011,6 +1043,7 @@ python -m build
 ```
 
 **Output:**
+
 - `dist/flarelette-0.2.0.tar.gz`
 - `dist/flarelette-0.2.0-py3-none-any.whl`
 
@@ -1022,6 +1055,7 @@ python -m twine upload --repository testpypi dist/*
 ```
 
 **Test Installation:**
+
 ```bash
 pip install --index-url https://test.pypi.org/simple/ flarelette==0.2.0
 ```
@@ -1033,6 +1067,7 @@ python -m twine upload dist/*
 ```
 
 **Verify:**
+
 ```bash
 pip install flarelette==0.2.0
 ```
@@ -1043,64 +1078,66 @@ pip install flarelette==0.2.0
 
 ### Files to Copy Unchanged
 
-| Source (bond-math)                                | Destination (flarelette)          | Status |
-| ------------------------------------------------- | --------------------------------- | ------ |
-| `libs/flarelette/src/flarelette/app.py`           | `src/flarelette/app.py`           | ✅ Copy |
-| `libs/flarelette/src/flarelette/router.py`        | `src/flarelette/router.py`        | ✅ Copy |
-| `libs/flarelette/src/flarelette/middleware.py`    | `src/flarelette/middleware.py`    | ✅ Copy |
-| `libs/flarelette/src/flarelette/request.py`       | `src/flarelette/request.py`       | ✅ Copy |
-| `libs/flarelette/src/flarelette/response.py`      | `src/flarelette/response.py`      | ✅ Copy |
-| `libs/flarelette/src/flarelette/validation.py`    | `src/flarelette/validation.py`    | ✅ Copy |
-| `libs/flarelette/src/flarelette/errors.py`        | `src/flarelette/errors.py`        | ✅ Copy |
-| `libs/flarelette/src/flarelette/logging.py`       | `src/flarelette/logging.py`       | ✅ Copy |
-| `libs/flarelette/src/flarelette/py.typed`         | `src/flarelette/py.typed`         | ✅ Copy |
-| `libs/flarelette/tests/test_app.py`               | `tests/test_app.py`               | ✅ Copy |
-| `libs/flarelette/tests/test_router.py`            | `tests/test_router.py`            | ✅ Copy |
-| `libs/flarelette/tests/test_response.py`          | `tests/test_response.py`          | ✅ Copy |
-| `libs/flarelette/tests/test_validation.py`        | `tests/test_validation.py`        | ✅ Copy |
+| Source (bond-math)                             | Destination (flarelette)       | Status  |
+| ---------------------------------------------- | ------------------------------ | ------- |
+| `libs/flarelette/src/flarelette/app.py`        | `src/flarelette/app.py`        | ✅ Copy |
+| `libs/flarelette/src/flarelette/router.py`     | `src/flarelette/router.py`     | ✅ Copy |
+| `libs/flarelette/src/flarelette/middleware.py` | `src/flarelette/middleware.py` | ✅ Copy |
+| `libs/flarelette/src/flarelette/request.py`    | `src/flarelette/request.py`    | ✅ Copy |
+| `libs/flarelette/src/flarelette/response.py`   | `src/flarelette/response.py`   | ✅ Copy |
+| `libs/flarelette/src/flarelette/validation.py` | `src/flarelette/validation.py` | ✅ Copy |
+| `libs/flarelette/src/flarelette/errors.py`     | `src/flarelette/errors.py`     | ✅ Copy |
+| `libs/flarelette/src/flarelette/logging.py`    | `src/flarelette/logging.py`    | ✅ Copy |
+| `libs/flarelette/src/flarelette/py.typed`      | `src/flarelette/py.typed`      | ✅ Copy |
+| `libs/flarelette/tests/test_app.py`            | `tests/test_app.py`            | ✅ Copy |
+| `libs/flarelette/tests/test_router.py`         | `tests/test_router.py`         | ✅ Copy |
+| `libs/flarelette/tests/test_response.py`       | `tests/test_response.py`       | ✅ Copy |
+| `libs/flarelette/tests/test_validation.py`     | `tests/test_validation.py`     | ✅ Copy |
 
 ### Files to Modify
 
-| Source (bond-math)                                | Destination (flarelette)          | Changes                                   |
-| ------------------------------------------------- | --------------------------------- | ----------------------------------------- |
-| `libs/flarelette/src/flarelette/__init__.py`      | `src/flarelette/__init__.py`      | Add `require_roles`, update version       |
-| `libs/flarelette/src/flarelette/auth.py`          | `src/flarelette/auth.py`          | Complete rewrite (342 → 150 lines)        |
-| `libs/flarelette/src/flarelette/service.py`       | `src/flarelette/service.py`       | Update JWT configuration (~20 lines)      |
-| `libs/flarelette/tests/test_auth.py`              | `tests/test_auth.py`              | Rewrite for new JWT integration           |
+| Source (bond-math)                           | Destination (flarelette)     | Changes                              |
+| -------------------------------------------- | ---------------------------- | ------------------------------------ |
+| `libs/flarelette/src/flarelette/__init__.py` | `src/flarelette/__init__.py` | Add `require_roles`, update version  |
+| `libs/flarelette/src/flarelette/auth.py`     | `src/flarelette/auth.py`     | Complete rewrite (342 → 150 lines)   |
+| `libs/flarelette/src/flarelette/service.py`  | `src/flarelette/service.py`  | Update JWT configuration (~20 lines) |
+| `libs/flarelette/tests/test_auth.py`         | `tests/test_auth.py`         | Rewrite for new JWT integration      |
 
 ### Files to Create
 
-| File                                              | Description                             |
-| ------------------------------------------------- | --------------------------------------- |
-| `pyproject.toml`                                  | Project configuration                   |
-| `README.md`                                       | Main documentation                      |
-| `LICENSE`                                         | MIT license                             |
-| `.gitignore`                                      | Git ignore rules                        |
-| `CONTRIBUTING.md`                                 | Contribution guide                      |
-| `docs/architecture.md`                            | Architecture documentation              |
-| `docs/api-design.md`                              | API design documentation                |
-| `docs/jwt-integration.md`                         | JWT integration guide                   |
-| `docs/implementation-plan.md`                     | This document                           |
-| `docs/migration-guide.md`                         | v0.1.2 → v0.2.0 migration guide         |
-| `tests/fixtures.py`                               | Shared test fixtures                    |
-| `tests/test_request.py`                           | Request wrapper tests                   |
-| `tests/test_service.py`                           | Service factory tests                   |
-| `examples/minimal/src/main.py`                    | Minimal service example                 |
-| `examples/authenticated/src/main.py`              | Authenticated service example           |
-| `examples/custom-middleware/src/main.py`          | Custom middleware example               |
-| `.github/workflows/ci.yml`                        | GitHub Actions CI workflow              |
+| File                                     | Description                     |
+| ---------------------------------------- | ------------------------------- |
+| `pyproject.toml`                         | Project configuration           |
+| `README.md`                              | Main documentation              |
+| `LICENSE`                                | MIT license                     |
+| `.gitignore`                             | Git ignore rules                |
+| `CONTRIBUTING.md`                        | Contribution guide              |
+| `docs/architecture.md`                   | Architecture documentation      |
+| `docs/api-design.md`                     | API design documentation        |
+| `docs/jwt-integration.md`                | JWT integration guide           |
+| `docs/implementation-plan.md`            | This document                   |
+| `docs/migration-guide.md`                | v0.1.2 → v0.2.0 migration guide |
+| `tests/fixtures.py`                      | Shared test fixtures            |
+| `tests/test_request.py`                  | Request wrapper tests           |
+| `tests/test_service.py`                  | Service factory tests           |
+| `examples/minimal/src/main.py`           | Minimal service example         |
+| `examples/authenticated/src/main.py`     | Authenticated service example   |
+| `examples/custom-middleware/src/main.py` | Custom middleware example       |
+| `.github/workflows/ci.yml`               | GitHub Actions CI workflow      |
 
 ---
 
 ## Validation Checklist
 
 ### Before Implementation
+
 - [x] Review architecture documentation
 - [x] Review API design documentation
 - [x] Review JWT integration guide
 - [x] Approve implementation plan
 
 ### During Implementation
+
 - [ ] All tests pass (pytest)
 - [ ] Coverage ≥90% (pytest-cov)
 - [ ] Type checking passes (mypy)
@@ -1109,6 +1146,7 @@ pip install flarelette==0.2.0
 - [ ] Examples functional
 
 ### Before Publishing
+
 - [ ] Manual testing on Cloudflare Workers
 - [ ] Integration testing with flarelette-jwt
 - [ ] Performance testing (bundle size, latency)
@@ -1117,6 +1155,7 @@ pip install flarelette==0.2.0
 - [ ] Example services functional
 
 ### After Publishing
+
 - [ ] PyPI package installable
 - [ ] Documentation links correct
 - [ ] GitHub repository public
@@ -1130,6 +1169,7 @@ pip install flarelette==0.2.0
 ### Risk: Breaking Existing Services
 
 **Mitigation:**
+
 - No backward compatibility requirement (clean break)
 - Clear migration guide
 - Example migrations
@@ -1138,6 +1178,7 @@ pip install flarelette==0.2.0
 ### Risk: flarelette-jwt API Changes
 
 **Mitigation:**
+
 - Pin to minor version (`flarelette-jwt>=0.1.0,<0.2.0`)
 - Monitor upstream changes
 - Coordinate releases if needed
@@ -1145,6 +1186,7 @@ pip install flarelette==0.2.0
 ### Risk: Performance Regression
 
 **Mitigation:**
+
 - Benchmark token verification (EdDSA vs HS512)
 - Measure bundle size
 - Load testing before production
@@ -1152,6 +1194,7 @@ pip install flarelette==0.2.0
 ### Risk: Incomplete Documentation
 
 **Mitigation:**
+
 - Comprehensive docs before code
 - User review period
 - Examples for all patterns
@@ -1160,21 +1203,22 @@ pip install flarelette==0.2.0
 
 ## Timeline
 
-| Phase | Duration | Deliverables                                     |
-| ----- | -------- | ------------------------------------------------ |
-| 1     | 1 day    | Repository setup, project structure              |
-| 2     | 2 days   | JWT integration (auth.py, service.py)            |
-| 3     | 2 days   | Testing (90%+ coverage)                          |
-| 4     | 2 days   | Documentation (README, guides, examples)         |
-| 5     | 1 day    | CI/CD setup                                      |
-| 6     | 1 day    | Publishing to PyPI                               |
-| **Total** | **9 days** | **Production-ready v0.2.0**                      |
+| Phase     | Duration   | Deliverables                             |
+| --------- | ---------- | ---------------------------------------- |
+| 1         | 1 day      | Repository setup, project structure      |
+| 2         | 2 days     | JWT integration (auth.py, service.py)    |
+| 3         | 2 days     | Testing (90%+ coverage)                  |
+| 4         | 2 days     | Documentation (README, guides, examples) |
+| 5         | 1 day      | CI/CD setup                              |
+| 6         | 1 day      | Publishing to PyPI                       |
+| **Total** | **9 days** | **Production-ready v0.2.0**              |
 
 ---
 
 ## Success Criteria
 
 ### Code Quality
+
 - ✅ 90%+ test coverage
 - ✅ 100% type hint coverage
 - ✅ Zero mypy errors
@@ -1182,6 +1226,7 @@ pip install flarelette==0.2.0
 - ✅ <20KB bundle size
 
 ### Documentation Quality
+
 - ✅ Comprehensive README
 - ✅ API documentation complete
 - ✅ Integration guide complete
@@ -1189,12 +1234,14 @@ pip install flarelette==0.2.0
 - ✅ Examples functional
 
 ### Security
+
 - ✅ No token leakage in logs/errors
 - ✅ Fail-secure error handling
 - ✅ Constant-time comparisons
 - ✅ Security headers by default
 
 ### Developer Experience
+
 - ✅ Clear error messages
 - ✅ Minimal boilerplate (factory functions)
 - ✅ Type-safe APIs

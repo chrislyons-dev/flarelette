@@ -11,6 +11,7 @@
 Flarelette is a lightweight, security-first Python microframework for Cloudflare Workers, inspired by Starlette and Hono. This document describes the architecture for v0.2.0, which replaces the embedded JWT implementation with integration of the `flarelette-jwt` package.
 
 **Key Changes from v0.1.2:**
+
 - Replace embedded HMAC-SHA256 JWT with `flarelette-jwt` integration
 - Support EdDSA (Ed25519) and HS512 algorithms
 - Add JWKS resolution via service bindings
@@ -23,6 +24,7 @@ Flarelette is a lightweight, security-first Python microframework for Cloudflare
 ## Design Principles
 
 ### 1. Security First
+
 - JWT authentication is a critical security boundary
 - Fail securely (explicit validation, safe defaults)
 - Never trust unverified data
@@ -30,6 +32,7 @@ Flarelette is a lightweight, security-first Python microframework for Cloudflare
 - Constant-time operations for secret comparison
 
 ### 2. Minimal & Fast
+
 - Target: <20KB total bundle size (framework + deps)
 - Zero heavy dependencies
 - Async-native throughout
@@ -37,18 +40,21 @@ Flarelette is a lightweight, security-first Python microframework for Cloudflare
 - JWT handled by `flarelette-jwt` (separate package)
 
 ### 3. Type Safe
+
 - 100% type hint coverage
 - `py.typed` marker for distribution
 - Protocol-based abstractions
 - Mypy strict mode compatible
 
 ### 4. Developer Experience
+
 - Flask-style decorator routing (familiar patterns)
 - Clear error messages (no cryptic failures)
 - Minimal boilerplate via factory functions
 - Comprehensive documentation
 
 ### 5. Standards Aligned
+
 - RFC 7519 (JWT)
 - RFC 8693 (OAuth 2.0 Token Exchange)
 - RFC 7807 (Problem Details - future)
@@ -116,12 +122,14 @@ Flarelette is a lightweight, security-first Python microframework for Cloudflare
 ### 1. App (`app.py`)
 
 **Responsibilities:**
+
 - Route registration and matching
 - Middleware chain orchestration
 - Request/response lifecycle management
 - Global error handling
 
 **Key Methods:**
+
 ```python
 class App:
     def route(path: str, methods: list[str]) -> Callable  # Decorator
@@ -130,6 +138,7 @@ class App:
 ```
 
 **Design Notes:**
+
 - Middleware executes in registration order (onion model)
 - Router matches exact paths first, then patterns (future)
 - Errors bubble up to global handler (safe error messages)
@@ -137,61 +146,74 @@ class App:
 ### 2. JWT Authentication (`auth.py`)
 
 **Current State (v0.1.2):**
+
 - Embedded HMAC-SHA256 implementation
 - Manual base64url encoding/decoding
 - Dual-secret rotation support
 - ~342 lines of crypto code
 
 **Target State (v0.2.0):**
+
 - Thin wrapper around `flarelette-jwt` package
 - Delegates all crypto to external package
 - Maintains public API surface
 - ~150 lines (60% reduction)
 
 **Responsibilities:**
+
 - Middleware for JWT verification
 - Extract and validate claims
 - Scope-based authorization decorators
 - Actor claim extraction
 
 **Key Classes:**
+
 ```python
+from flarelette_jwt.env import ActorClaim, JwtPayload
+
 class JWTMiddleware(Middleware):
     """Verify internal JWTs using flarelette-jwt."""
     def __init__(self, jwt_kit: JWTKit, audience: str)
     async def __call__(request: Request, next: NextHandler) -> Response
 
-@dataclass
-class ActorClaim:
-    """User identity from external token (RFC 8693 actor)."""
-    iss: str              # Original issuer (Auth0, etc.)
-    sub: str              # User ID
-    perms: list[str]      # Permissions/scopes
-    role: str | None      # User role
-    org: str | None       # Organization ID
-    uid: str | None       # Internal user ID
+# ActorClaim from flarelette_jwt.env (TypedDict, total=False):
+# {
+#     "sub": str,                    # Service/user identifier
+#     "act": dict[str, JwtValue]     # Nested ActorClaim (recursive)
+# }
+#
+# Note: flarelette extends ActorClaim with additional fields:
+# - iss: Original issuer (Auth0, etc.)
+# - perms: User permissions/scopes
+# - role: User role (optional)
+# - org: Organization ID (optional)
+# - uid: Internal user ID (optional)
 
 @dataclass
 class InternalJWT:
-    """Gateway-minted internal token structure."""
+    """Gateway-minted internal token structure (extends JwtPayload)."""
     iss: str              # Gateway issuer
     sub: str              # Service subject
     aud: str              # Target audience
     exp: int              # Expiration
     rid: str              # Request ID (correlation)
-    act: ActorClaim       # Actor (user) context
+    act: ActorClaim       # Actor (user) context (from flarelette_jwt.env)
 ```
 
 **Public API:**
+
 ```python
-def get_actor(request: Request) -> ActorClaim
-def require_scopes(*scopes: str) -> Callable  # Decorator
-def require_roles(*roles: str) -> Callable    # Decorator (new)
+from flarelette_jwt.env import ActorClaim
+
+def get_actor(request: Request) -> ActorClaim  # Returns TypedDict from flarelette_jwt.env
+def require_scopes(*scopes: str) -> Callable   # Decorator
+def require_roles(*roles: str) -> Callable     # Decorator (new)
 ```
 
 ### 3. Request/Response (`request.py`, `response.py`)
 
 **Request Wrapper:**
+
 - Wraps Cloudflare Workers request object
 - Provides async JSON parsing
 - Header access (case-insensitive)
@@ -199,6 +221,7 @@ def require_roles(*roles: str) -> Callable    # Decorator (new)
 - Stores verified JWT claims
 
 **Response Builders:**
+
 - `Response(body, status, headers)`
 - `JsonResponse(data, status)`
 - Security headers by default:
@@ -209,11 +232,13 @@ def require_roles(*roles: str) -> Callable    # Decorator (new)
 ### 4. Router (`router.py`)
 
 **Current:**
+
 - Exact path matching only
 - Method filtering (GET, POST, etc.)
 - Case-insensitive method names
 
 **Future:**
+
 - Path parameters (`:id` style)
 - Wildcard routes (`/api/*`)
 - Route groups/prefixes
@@ -221,6 +246,7 @@ def require_roles(*roles: str) -> Callable    # Decorator (new)
 ### 5. Validation (`validation.py`)
 
 **Field-Based Validation:**
+
 ```python
 @validate_body({
     "settlementDate": Field(type=str, required=True),
@@ -232,6 +258,7 @@ async def handler(request: Request) -> JsonResponse:
 ```
 
 **Validation Rules:**
+
 - Type checking (str, int, float, bool, list, dict)
 - Required/optional fields
 - String length (min_length, max_length)
@@ -241,12 +268,14 @@ async def handler(request: Request) -> JsonResponse:
 - Custom validators (future)
 
 **Current Gaps:**
+
 - Query parameter validation (placeholder only)
 - Path parameter validation (not implemented)
 
 ### 6. Service Factory (`service.py`)
 
 **Factory Functions:**
+
 ```python
 def create_app(
     service_name: str,
@@ -265,6 +294,7 @@ def create_worker_handler(app: App) -> Callable
 ```
 
 **Auto-Configuration:**
+
 - Registers `/health` endpoint if enabled
 - Configures JWT middleware from environment variables
 - Configures structured logging
@@ -305,58 +335,67 @@ External Client
 
 ### Internal Token Structure
 
-**Claims:**
+**Claims (follows JwtPayload from flarelette_jwt.env):**
+
 ```json
 {
   "iss": "https://gateway.internal",
   "aud": "bond-math.api",
   "sub": "user:12345",
-  "scp": ["read:public", "valuation:write"],
+  "scope": "read:public valuation:write",
+  "scopes": ["read:public", "valuation:write"],
   "roles": ["analyst"],
   "cid": "req-9b2...",
   "iat": 1730440000,
   "exp": 1730440900,
   "act": {
-    "iss": "https://tenant.auth0.com/",
     "sub": "auth0|123",
-    "perms": ["read:public", "valuation:write"],
-    "role": "analyst",
-    "org": "org123",
-    "uid": "user456"
+    "act": {
+      "iss": "https://tenant.auth0.com/",
+      "sub": "auth0|123",
+      "perms": ["read:public", "valuation:write"],
+      "role": "analyst",
+      "org": "org123",
+      "uid": "user456"
+    }
   }
 }
 ```
 
 **Token Properties:**
-- **Algorithm**: EdDSA (Ed25519) preferred, HS512 fallback
+
+- **Algorithm**: AlgType = Literal["HS512", "EdDSA"] (from flarelette_jwt.env)
 - **TTL**: 5-15 minutes (default: 15m)
 - **Leeway**: 90 seconds (clock skew tolerance)
-- **Audience**: Mesh-wide or service-specific
+- **Audience**: Mesh-wide or service-specific (aud: str | list[str])
 - **Issuer**: Gateway (`https://gateway.internal`)
-- **Actor**: RFC 8693 actor claim for user context
+- **Actor**: RFC 8693 ActorClaim for user context (from flarelette_jwt.env)
 
 ### Configuration Model
 
-**Environment Variables:**
+**Environment Variables (matches flarelette_jwt.env.profile()):**
 
 **Gateway (Token Producer):**
+
 ```bash
 # EdDSA Configuration (preferred)
 JWT_PRIVATE_JWK_NAME=GATEWAY_PRIVATE_KEY  # Secret binding name
 JWT_KID=gateway-key-2025-11               # Key ID
-JWT_ALG=EdDSA                             # Auto-detected
+# AlgType auto-detected as "EdDSA"
 
 # OR HS512 Configuration (fallback)
 JWT_SECRET_NAME=GATEWAY_JWT_SECRET        # Secret binding name
-JWT_ALG=HS512                             # Auto-detected
+# AlgType auto-detected as "HS512"
 
-# Common Configuration
+# Common Configuration (see JwtCommonConfig in flarelette_jwt.env)
 JWT_ISS=https://gateway.internal          # Issuer
-JWT_AUD=bond-math.api                     # Audience (mesh or service)
-JWT_TTL_SECONDS=900                       # 15 minutes
+JWT_AUD=bond-math.api                     # Audience (str | list[str])
+JWT_TTL_SECONDS=900                       # 15 minutes (ttl_seconds)
+JWT_LEEWAY_SECONDS=90                     # Clock skew tolerance (leeway)
 ```
 
 **Service (Token Consumer):**
+
 ```bash
 # EdDSA Configuration (preferred)
 JWT_JWKS_SERVICE_NAME=GATEWAY_BINDING     # Service binding for JWKS
@@ -368,31 +407,35 @@ JWT_ALLOWED_THUMBPRINTS=abc123,def456     # Key pinning (optional)
 # OR HS512 Configuration (fallback)
 JWT_SECRET_NAME=INTERNAL_JWT_SECRET       # Secret binding name
 
-# Common Configuration
+# Common Configuration (see JwtCommonConfig in flarelette_jwt.env)
 JWT_ISS=https://gateway.internal          # Expected issuer
 JWT_AUD=bond-math.api                     # Expected audience
 JWT_LEEWAY_SECONDS=90                     # Clock skew tolerance
 ```
 
-**Configuration Detection:**
+**Configuration Detection (via flarelette_jwt.env.mode()):**
+
 - Algorithm auto-detected from environment variables
-- No explicit `JWT_ALG` needed (but supported for override)
+- Returns AlgType: Literal["HS512", "EdDSA"]
 - Service binding preferred over inline keys
 - Inline keys preferred over HTTP JWKS URLs
 
 ### JWKS Resolution Strategy
 
 **Priority Order:**
+
 1. **Service Binding** (preferred): `env.GATEWAY_BINDING.fetch('/.well-known/jwks.json')`
 2. **Inline Public Key**: `JWT_PUBLIC_JWK` environment variable
 3. **HTTP JWKS URL** (future): `JWT_JWKS_URL` with caching
 
 **Caching:**
+
 - 5-minute cooldown between JWKS fetches
 - In-memory cache (per Worker instance)
 - Automatic refresh on key-not-found
 
 **Security:**
+
 - Thumbprint pinning optional via `JWT_ALLOWED_THUMBPRINTS`
 - `kid` header required for JWKS verification
 - Key rotation via dual-key JWKS (grace period)
@@ -406,12 +449,14 @@ JWT_LEEWAY_SECONDS=90                     # Clock skew tolerance
 **Pattern**: Return `None` on verification failure, not exceptions.
 
 **Rationale:**
+
 - Simpler middleware code (no exception handling)
 - Consistent with `flarelette-jwt` library
 - Natural 401/403 responses in route guards
 - Easier testing (check null, not catch)
 
 **Implementation:**
+
 ```python
 # Verification returns None on failure
 async def verify_token(token: str) -> dict | None:
@@ -437,17 +482,20 @@ async def jwt_middleware(request: Request, next: NextHandler) -> Response:
 ### Error Types
 
 **Configuration Errors (Fail Fast):**
+
 - Missing required environment variables → `RuntimeError`
 - Invalid key format → `RuntimeError`
 - Secret too short → `RuntimeError`
 
 **Verification Errors (Fail Silent):**
+
 - Invalid signature → `None`
 - Expired token → `None`
 - Wrong audience → `None`
 - Missing claims → `None`
 
 **Authorization Errors (HTTP Responses):**
+
 - Missing token → 401 Unauthorized
 - Invalid token → 401 Unauthorized
 - Valid token, insufficient scopes → 403 Forbidden
@@ -455,6 +503,7 @@ async def jwt_middleware(request: Request, next: NextHandler) -> Response:
 ### HTTP Error Responses
 
 **Standard Format:**
+
 ```json
 {
   "error": "unauthorized",
@@ -463,6 +512,7 @@ async def jwt_middleware(request: Request, next: NextHandler) -> Response:
 ```
 
 **Status Codes:**
+
 - `401 Unauthorized`: Missing/invalid authentication
 - `403 Forbidden`: Valid authentication, insufficient authorization
 - `400 Bad Request`: Validation failure
@@ -470,6 +520,7 @@ async def jwt_middleware(request: Request, next: NextHandler) -> Response:
 - `500 Internal Server Error`: Unhandled exception
 
 **Security Notes:**
+
 - Never leak token details in error messages
 - Use generic "Invalid or expired token" for all verification failures
 - Don't distinguish between "invalid" and "expired" to prevent timing attacks
@@ -575,6 +626,7 @@ tests/
 ### Testing Patterns
 
 **Environment Setup:**
+
 ```python
 @pytest.fixture
 def jwt_config(tmp_path):
@@ -588,6 +640,7 @@ def jwt_config(tmp_path):
 ```
 
 **Token Creation for Tests:**
+
 ```python
 from flarelette_jwt import sign
 
@@ -597,6 +650,7 @@ async def create_test_token(payload: dict) -> str:
 ```
 
 **Negative Testing:**
+
 ```python
 async def test_expired_token():
     """Verify expired tokens are rejected."""
@@ -664,12 +718,14 @@ async def test_expired_token():
 ### Runtime Performance
 
 **Optimization Strategies:**
+
 - Async-native (no thread pools)
 - Minimal allocations in hot paths
 - JWKS caching (5-minute cooldown)
 - Route matching: O(n) currently, O(1) with hash table (future)
 
 **Expected Performance:**
+
 - Token verification: <5ms (EdDSA), <1ms (HS512)
 - Route matching: <1ms
 - Middleware chain: <1ms per middleware
@@ -682,12 +738,14 @@ async def test_expired_token():
 ### Threat Model Assumptions
 
 **In Scope:**
+
 - Gateway-minted internal tokens
 - Service-to-service authentication
 - Scope-based authorization
 - Token expiration and rotation
 
 **Out of Scope:**
+
 - DDoS protection (handled by Cloudflare)
 - Rate limiting per user (application layer)
 - External token validation (gateway responsibility)
@@ -704,6 +762,7 @@ async def test_expired_token():
 ### Key Rotation Strategy
 
 **Dual-Key JWKS Pattern:**
+
 ```json
 {
   "keys": [
@@ -714,6 +773,7 @@ async def test_expired_token():
 ```
 
 **Rotation Steps:**
+
 1. Generate new keypair, add to JWKS with new `kid`
 2. Gateway starts signing with new `kid`
 3. Services fetch updated JWKS (cache expires)
@@ -728,6 +788,7 @@ async def test_expired_token():
 #### Recommended Approach
 
 **Deployment-Time Secret Generation:**
+
 ```bash
 # Generate secrets during deployment (CI/CD pipeline)
 # Never commit secrets to version control
@@ -742,6 +803,7 @@ wrangler secret put JWT_PRIVATE_JWK <<< "$PRIVATE_KEY"
 ```
 
 **Automated Rotation (Background Process):**
+
 ```bash
 #!/bin/bash
 # Rotate secrets every 90 days via cron/scheduled job
@@ -763,6 +825,7 @@ wrangler secret delete JWT_SECRET_CURRENT
 #### Integration Patterns
 
 **CI/CD Pipeline (GitHub Actions):**
+
 ```yaml
 - name: Generate ephemeral secrets
   run: |
@@ -776,6 +839,7 @@ wrangler secret delete JWT_SECRET_CURRENT
 ```
 
 **Terraform/IaC:**
+
 ```hcl
 resource "cloudflare_worker_secret" "jwt_secret" {
   account_id = var.cloudflare_account_id
@@ -791,6 +855,7 @@ resource "random_password" "jwt_secret" {
 ```
 
 **Secret Rotation Service (Automated):**
+
 ```python
 # Background service that rotates secrets automatically
 async def rotate_jwt_secret():
@@ -814,6 +879,7 @@ schedule.every(90).days.do(rotate_jwt_secret)
 #### Security Requirements
 
 **Never:**
+
 - ❌ Store secrets in version control (`.env` files, config files)
 - ❌ Log secrets (even partially)
 - ❌ Share secrets via email, Slack, etc.
@@ -821,6 +887,7 @@ schedule.every(90).days.do(rotate_jwt_secret)
 - ❌ Use weak secrets ("changeme", "secret123")
 
 **Always:**
+
 - ✅ Generate secrets programmatically (cryptographically secure)
 - ✅ Store in Cloudflare Workers Secrets (encrypted at rest)
 - ✅ Rotate regularly (90 days recommended, 365 days maximum)
@@ -831,12 +898,14 @@ schedule.every(90).days.do(rotate_jwt_secret)
 #### Secret Strength Requirements
 
 **HS512 Secrets:**
+
 - Minimum: 32 bytes (256 bits)
 - Recommended: 48 bytes (384 bits)
 - Format: Base64url-encoded random bytes
 - Generation: `openssl rand -base64 48`
 
 **EdDSA Keypairs:**
+
 - Algorithm: Ed25519 (preferred)
 - Key size: 256 bits (fixed)
 - Format: JWK (JSON Web Key)
@@ -845,11 +914,13 @@ schedule.every(90).days.do(rotate_jwt_secret)
 #### Monitoring & Alerting
 
 **Track:**
+
 - Secret age (alert at 80 days if rotation not automated)
 - Failed verification attempts (potential compromised secret)
 - Secret access patterns (unusual access → audit)
 
 **Alert on:**
+
 - Secret approaching expiration (if manual rotation)
 - Spike in 401 errors (potential key mismatch during rotation)
 - Secret accessed from unexpected locations
@@ -891,18 +962,21 @@ dev = [
 ### Planned (Roadmap)
 
 **v0.2.x**:
+
 - Query parameter validation
 - Path parameters (`:id` style)
 - CORS middleware
 - Request context management
 
 **v0.3.x**:
+
 - Rate limiting middleware
 - RFC 7807 Problem Details
 - OpenAPI/Swagger generation
 - Request size limits
 
 **v0.4.x**:
+
 - Response compression
 - WebSocket support (if Workers support)
 - Streaming responses
@@ -920,15 +994,18 @@ dev = [
 ## References
 
 ### Standards
+
 - [RFC 7519 - JSON Web Token (JWT)](https://tools.ietf.org/html/rfc7519)
 - [RFC 8693 - OAuth 2.0 Token Exchange](https://tools.ietf.org/html/rfc8693)
 - [RFC 7807 - Problem Details for HTTP APIs](https://tools.ietf.org/html/rfc7807)
 
 ### Related Projects
+
 - [Starlette](https://www.starlette.io/) - Python ASGI framework
 - [Hono](https://hono.dev/) - TypeScript edge framework
 - [flarelette-jwt-kit](https://github.com/chrislyons-dev/flarelette-jwt-kit) - JWT toolkit
 
 ### Documentation
+
 - [Cloudflare Workers Python Runtime](https://developers.cloudflare.com/workers/languages/python/)
 - [Pyodide](https://pyodide.org/) - Python in WebAssembly
